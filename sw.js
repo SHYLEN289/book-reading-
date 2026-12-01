@@ -1,4 +1,4 @@
-const C = "rr-v7";
+const C = "rr-v8";
 const CORE = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 const CDN = [
   "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.min.mjs",

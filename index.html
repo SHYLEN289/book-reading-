@@ -370,14 +370,14 @@ function splitLong(s,lim=265){
   if(s)out.push(s);
   return out;
 }
-function toUnits(t,lim=265){
+function toUnits(t,lim=285){
+  t=t.replace(/\u00a0/g," ").replace(/[»•●▪]/g,", ");
   const raw=t.split(/(?<=[.!?]["”’)])\s+|(?<=[.!?])\s+|\n{2,}/).map(s=>s.trim()).filter(Boolean);
   const pieces=raw.flatMap(s=>splitLong(s,lim));
   const out=[];let buf="";
   for(const p of pieces){
     if(buf&&buf.length+1+p.length>lim){out.push(buf);buf=p}
     else buf=buf?(buf+" "+p):p;
-    if(buf.length>=Math.min(180,lim)){out.push(buf);buf=""}
   }
   if(buf)out.push(buf);
   return out;
@@ -446,9 +446,11 @@ async function synthSentenceCloud(text){
       const sse=await fetch(`${HF_SPACE}/gradio_api/call/generate_tts_audio/${event_id}`,{headers:hfHeaders()});
       const body=await sse.text();
       if(body.includes("event: error")){
-        const msg=body.match(/data:\s*(.+)/)?.[1]||"Cloud GPU error";
-        if(msg.toLowerCase().includes("quota")||msg.toLowerCase().includes("gpu")){
-          throw new Error("Free cloud GPU daily quota reached. Add a free HF token in Settings or try later.");
+        const msg=(body.match(/data:\s*(.+)/)?.[1]||"").trim();
+        const low=msg.toLowerCase();
+        if(low.includes("quota")||low.includes("gpu")||msg==="null"||!msg){
+          hfVoicePath=null;
+          throw new Error("Free cloud GPU daily quota reached. Add a free HF token in Settings or tap Resume later.");
         }
         hfVoicePath=null;
         throw new Error(msg);
@@ -476,10 +478,10 @@ async function processCloudQueue(){
     let b=await get("books",job.id);
     if(!b)continue;
     try{
-      const units=toUnits(job.text,265);
+      const units=toUnits(job.text,285);
       if(!units.length)throw new Error("No readable text");
       const groups=[];let i=0;
-      const limits=[400,900],big=1700;
+      const limits=[500,1000],big=1700;
       while(i<units.length){
         const lim=groups.length<limits.length?limits[groups.length]:big;
         const g=[];let chars=0;
@@ -489,6 +491,8 @@ async function processCloudQueue(){
       b.total=groups.length;b.status="working";b.note="Starting cloud voice…";await put("books",b.id,b);render();
       let doneChunks=0,totalChunks=units.length;
       for(let k=0;k<groups.length;k++){
+        const partName="part-"+String(k+1).padStart(2,"0");
+        if(b.files.includes(partName)){doneChunks+=groups[k].length;continue}
         if(cancelledJobs.has(job.id)||!(await get("books",job.id)))break;
         const decoded=[];
         for(const u of groups[k]){
@@ -501,18 +505,17 @@ async function processCloudQueue(){
           decoded.push({buf:ab,text:u});
         }
         if(!decoded.length||cancelledJobs.has(job.id)||!(await get("books",job.id)))break;
-        const partName="part-"+String(k+1).padStart(2,"0");
         const packed=concatAudioBuffers(decoded);
         await put("parts",b.id+"/"+partName,{audio:packed.blob,units:packed.units});
         b=await get("books",job.id);if(!b)break;
-        b.files.push(partName);b.files.sort();
+        if(!b.files.includes(partName)){b.files.push(partName);b.files.sort()}
         await put("books",b.id,b);
         if(cur&&cur.id===b.id)cur.files=b.files;
         if(pendingOpen===b.id){pendingOpen=null;openBook(b.id,true)}
         render();
       }
       b=await get("books",job.id);
-      if(b&&!cancelledJobs.has(job.id)){b.status="done";b.note="";await put("books",b.id,b);render()}
+      if(b&&!cancelledJobs.has(job.id)){b.status="done";b.note="";delete b.text;await put("books",b.id,b);render()}
     }catch(e){
       b=await get("books",job.id);
       if(b){b.status="error: "+(e.message||e).slice(0,90);b.note="";await put("books",b.id,b);render()}
@@ -532,6 +535,9 @@ async function render(){
     d.innerHTML=`<div style="flex:1"><b></b><small>${b.files.length}${b.total?" of "+b.total:""} parts saved · ${statusText(b)}</small><progress max="${b.total||1}" value="${b.files.length}"></progress></div><div class="row"></div>`;
     d.querySelector("b").textContent=b.title;
     const o=document.createElement("button");o.textContent="Open";o.disabled=!b.files.length;o.onclick=()=>{primeAudio();openBook(b.id,true)};
+    const resBtn=document.createElement("button");resBtn.textContent="Resume";
+    resBtn.style.display=(b.text&&String(b.status).startsWith("error"))?"inline-block":"none";
+    resBtn.onclick=async()=>{primeAudio();cancelledJobs.delete(b.id);b.status="queued";b.note="Resuming…";await put("books",b.id,b);render();cloudQueue.push({id:b.id,text:b.text});processCloudQueue()};
     const r=document.createElement("button");r.textContent="Remove";r.onclick=async()=>{
       if(!confirm("Remove “"+b.title+"” from this device?"))return;
       cancelledJobs.add(b.id);
@@ -539,7 +545,7 @@ async function render(){
       for(const f of b.files)await del("parts",b.id+"/"+f);await del("books",b.id);
       if(engine()==="pc")api("jobs/"+b.id,{method:"DELETE"}).catch(()=>{});
       if(cur&&cur.id===b.id){voice.pause();cur=null;$("bar").style.display="none"}render()};
-    d.lastChild.append(o,r);el.appendChild(d)});
+    d.lastChild.append(o,resBtn,r);el.appendChild(d)});
 }
 const setDot=ok=>{
   if(engine()==="cloud"){$("dot").textContent=navigator.onLine?"● Cloud Voice Ready":"○ Offline (saved books still work)";return}
@@ -685,7 +691,7 @@ async function readText(text,label){
   }
   if(!navigator.onLine){toast("You are offline. Connect to generate new voice parts.");return}
   const id=uid();pendingOpen=id;
-  await put("books",id,{id,title:label,total:0,status:"queued",files:[],ext:"wav",note:"Queued…"});
+  await put("books",id,{id,title:label,total:0,status:"queued",files:[],ext:"wav",note:"Queued…",text});
   render();show("lib");
   toast("Generating with your voice… playback starts once part 1 is ready.");
   cloudQueue.push({id,text});processCloudQueue();
