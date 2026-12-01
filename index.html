@@ -403,7 +403,7 @@ async function decodeAudio(blob){
   return audioCtx.decodeAudioData(ab);
 }
 function concatAudioBuffers(list,gapSec=0.2){
-  const sr=list[0].sampleRate,gap=Math.floor(sr*gapSec);
+  const sr=list[0].buf.sampleRate,gap=Math.floor(sr*gapSec);
   const total=list.reduce((a,b)=>a+b.buf.length+gap,0);
   const out=new Float32Array(total);
   const tl=[];let pos=0,curSec=0;
